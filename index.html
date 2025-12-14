@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>NOVAH Messenger</title>
+    <meta name="theme-color" content="#0f1117">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    
+    <!-- Core Libraries -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <!-- Firebase (Compat Mode) -->
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+    <style>
+        /* CRITICAL MOBILE LAYOUT FIXES */
+        html, body {
+            height: 100%;
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            background-color: #0f1117;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            overflow: hidden; /* Prevent body scroll */
+            position: fixed; /* Lock body in place */
+        }
+
+        #root {
+            height: 100dvh; /* Use Dynamic Viewport Height */
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* Message Bubbles */
+        .msg-bubble { max-width: 80%; padding: 10px 14px; border-radius: 18px; position: relative; word-wrap: break-word; font-size: 15px; line-height: 1.4; }
+        .msg-me { background: #2563eb; color: white; border-bottom-right-radius: 4px; margin-left: auto; }
+        .msg-other { background: #1f2937; color: #e5e7eb; border-bottom-left-radius: 4px; margin-right: auto; border: 1px solid rgba(255,255,255,0.1); }
+        
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        
+        /* Time Stamp */
+        .msg-time { font-size: 10px; opacity: 0.7; margin-top: 4px; display: block; text-align: right; }
+        
+        /* Safe Area Padding */
+        .safe-top { padding-top: env(safe-area-inset-top); }
+        .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+
+        /* Animations */
+        @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .anim-msg { animation: slideIn 0.2s ease-out forwards; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // ==========================================
+        // 1. FIREBASE CONFIGURATION
+        // ==========================================
+        const firebaseConfig = {
+          apiKey: "AIzaSyBjPEh5Dq_OYiQduLXakDod_huPyQQMk0E",
+          authDomain: "novah-pub.firebaseapp.com",
+          projectId: "novah-pub",
+          storageBucket: "novah-pub.firebasestorage.app",
+          messagingSenderId: "609580159558",
+          appId: "1:609580159558:web:1823d4dd939e470e0df047",
+          measurementId: "G-VNWM5G0X2Z"
+        };
+
+        if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+
+        const Icon = ({ name, size=24, className }) => {
+            React.useEffect(() => lucide.createIcons(), [name]);
+            return <i data-lucide={name} width={size} height={size} className={className}></i>;
+        };
+
+        function App() {
+            const [user, setUser] = React.useState(null);
+            const [channel, setChannel] = React.useState(null);
+            const [view, setView] = React.useState('loading'); 
+
+            React.useEffect(() => {
+                auth.onAuthStateChanged(async u => {
+                    if (u) {
+                        const savedChannel = localStorage.getItem('novah_channel');
+                        const savedName = localStorage.getItem('novah_name');
+                        if (savedChannel && savedName) {
+                            setUser({ uid: u.uid, name: savedName });
+                            setChannel(savedChannel);
+                            setView('chat');
+                        } else {
+                            setView('login');
+                        }
+                    } else {
+                        setView('login');
+                    }
+                });
+            }, []);
+
+            if (view === 'loading') return <div className="h-full flex items-center justify-center text-blue-500 font-mono animate-pulse">LOADING SYSTEM...</div>;
+
+            return (
+                <div className="flex-1 flex flex-col bg-[#0f1117] max-w-md mx-auto w-full shadow-2xl relative overflow-hidden">
+                    {view === 'login' && <LoginScreen onJoin={(u, c) => { setUser(u); setChannel(c); setView('chat'); }} />}
+                    {view === 'chat' && <ChatScreen user={user} channel={channel} toSettings={() => setView('settings')} />}
+                    {view === 'settings' && <SettingsScreen user={user} channel={channel} back={() => setView('chat')} onLogout={() => { auth.signOut(); localStorage.removeItem('novah_channel'); setView('login'); }} />}
+                </div>
+            );
+        }
+
+        // --- 1. LOGIN SCREEN ---
+        function LoginScreen({ onJoin }) {
+            const urlParams = new URLSearchParams(window.location.search);
+            const inviteCode = urlParams.get('code');
+            const [mode, setMode] = React.useState(inviteCode ? 'join' : 'menu');
+            const [name, setName] = React.useState(localStorage.getItem('novah_name') || '');
+            const [code, setCode] = React.useState(inviteCode || '');
+            const [loading, setLoading] = React.useState(false);
+
+            const handleEnter = async (action) => {
+                if (!name.trim()) return alert("Enter Name!");
+                setLoading(true);
+                try {
+                    const cred = await auth.signInAnonymously();
+                    const uid = cred.user.uid;
+                    let targetCode = code.trim().toUpperCase();
+
+                    if (action === 'create') {
+                        targetCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+                        await db.collection('channels').doc(targetCode).set({
+                            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                            createdBy: uid
+                        });
+                    } else {
+                        if (!targetCode) { setLoading(false); return alert("Enter Code!"); }
+                    }
+
+                    localStorage.setItem('novah_channel', targetCode);
+                    localStorage.setItem('novah_name', name);
+                    onJoin({ uid, name }, targetCode);
+                } catch (e) {
+                    alert(e.message);
+                    setLoading(false);
+                }
+            };
+
+            return (
+                <div className="flex-1 flex flex-col justify-center p-8 space-y-10 animate-fade-in safe-top safe-bottom">
+                    <div className="text-center">
+                        <div className="w-20 h-20 bg-blue-600 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-2xl">
+                            <Icon name="message-circle" size={40} className="text-white" />
+                        </div>
+                        <h1 className="text-3xl font-bold">NOVAH</h1>
+                        <p className="text-gray-500 mt-2">Private Secure Chat</p>
+                    </div>
+
+                    <div className="space-y-4">
+                        <div>
+                            <label className="text-xs font-bold text-gray-500 uppercase ml-1">Display Name</label>
+                            <input value={name} onChange={e => setName(e.target.value)} placeholder="Your Name" className="w-full bg-[#1c2128] border border-gray-700 p-4 rounded-xl text-lg text-white focus:border-blue-500 outline-none" />
+                        </div>
+
+                        {mode === 'menu' ? (
+                            <div className="grid grid-cols-2 gap-3 pt-2">
+                                <button onClick={() => setMode('join')} className="bg-[#1c2128] border border-gray-700 p-4 rounded-xl font-bold flex flex-col items-center gap-2 hover:bg-[#252b36] transition-colors text-white">
+                                    <Icon name="log-in" /><span>Join</span>
+                                </button>
+                                <button onClick={() => handleEnter('create')} disabled={loading} className="bg-blue-600 p-4 rounded-xl font-bold flex flex-col items-center gap-2 hover:bg-blue-500 transition-colors shadow-lg text-white">
+                                    {loading ? <Icon name="loader-2" className="animate-spin" /> : <Icon name="plus" />}
+                                    <span>Create</span>
+                                </button>
+                            </div>
+                        ) : (
+                            <div className="space-y-4 pt-2">
+                                <div>
+                                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Channel Code</label>
+                                    <input value={code} onChange={e => setCode(e.target.value)} placeholder="Enter Code" className="w-full bg-[#1c2128] border border-gray-700 p-4 rounded-xl text-xl text-center font-mono uppercase focus:border-green-500 outline-none text-white" readOnly={!!inviteCode} />
+                                </div>
+                                <div className="flex gap-3">
+                                    {!inviteCode && <button onClick={() => setMode('menu')} className="p-4 bg-gray-800 rounded-xl hover:bg-gray-700 text-white"><Icon name="arrow-left" /></button>}
+                                    <button onClick={() => handleEnter('join')} disabled={loading} className="flex-1 bg-green-600 rounded-xl font-bold shadow-lg hover:bg-green-500 disabled:opacity-50 py-4 text-white">
+                                        {loading ? 'Verifying...' : 'Enter Chat'}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // --- 2. CHAT SCREEN (FIXED HEADER & SCROLL) ---
+        function ChatScreen({ user, channel, toSettings }) {
+            const [input, setInput] = React.useState('');
+            const [msgs, setMsgs] = React.useState([]);
+            const dummy = React.useRef();
+
+            React.useEffect(() => {
+                const unsub = db.collection('channels').doc(channel).collection('messages')
+                    .orderBy('createdAt', 'desc')
+                    .limit(50)
+                    .onSnapshot(snap => {
+                        const data = snap.docs.map(d => ({ id: d.id, ...d.data() })).reverse();
+                        if (data.length > 0) setMsgs(data);
+                        setTimeout(() => dummy.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+                    });
+                return unsub;
+            }, [channel]);
+
+            const handleSend = async (e) => {
+                e.preventDefault();
+                const text = input.trim();
+                if (!text) return;
+                setInput('');
+
+                // Format Time (e.g., 22:51)
+                const now = new Date();
+                const timeString = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+                // Optimistic UI
+                const tempId = Date.now().toString();
+                setMsgs(prev => [...prev, { id: tempId, text, uid: user.uid, name: user.name, type: 'user', time: timeString }]);
+                setTimeout(() => dummy.current?.scrollIntoView(), 50);
+
+                await db.collection('channels').doc(channel).collection('messages').add({
+                    text, uid: user.uid, name: user.name, type: 'user',
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    time: timeString
+                });
+            };
+
+            return (
+                <div className="flex flex-col h-full bg-[#0f1117] relative">
+                    
+                    {/* FIXED HEADER: Stays at Top */}
+                    <div className="h-16 flex items-center justify-between px-4 bg-[#161b22]/95 backdrop-blur border-b border-gray-800 z-50 safe-top absolute top-0 left-0 right-0">
+                        <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 bg-blue-600 rounded-full flex items-center justify-center font-bold shadow-lg">{channel.substring(0,2)}</div>
+                            <div>
+                                <h2 className="font-bold text-sm text-white">Channel: {channel}</h2>
+                                <div className="flex items-center gap-1.5"><span className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></span><span className="text-[10px] text-gray-400">Secure</span></div>
+                            </div>
+                        </div>
+                        <button onClick={toSettings} className="p-2 bg-gray-800 rounded-lg text-gray-400 hover:text-white"><Icon name="settings" size={20} /></button>
+                    </div>
+
+                    {/* SCROLLABLE CHAT AREA: Adjusted top padding for header */}
+                    <div className="flex-1 overflow-y-auto p-4 space-y-3 pb-24 pt-20">
+                        {msgs.length === 0 && <div className="text-center text-gray-600 mt-20 text-sm">Start the conversation...</div>}
+                        {msgs.map((m) => (
+                            <div key={m.id} className={`flex flex-col ${m.uid === user.uid ? 'items-end' : 'items-start'} anim-msg`}>
+                                {m.uid !== user.uid && <span className="text-[10px] ml-1 mb-1 font-bold text-gray-500">{m.name}</span>}
+                                <div className={`msg-bubble ${m.uid === user.uid ? 'msg-me' : 'msg-other'}`}>
+                                    {m.text}
+                                    <span className="msg-time">{m.time || ""}</span>
+                                </div>
+                            </div>
+                        ))}
+                        <div ref={dummy}></div>
+                    </div>
+
+                    {/* FIXED BOTTOM INPUT */}
+                    <div className="absolute bottom-0 left-0 right-0 p-3 bg-[#0f1117] border-t border-gray-800 pb-safe-bottom z-50">
+                        <form onSubmit={handleSend} className="flex gap-2 items-center bg-[#1c2128] border border-gray-700 rounded-full px-2 py-2">
+                            <input value={input} onChange={e => setInput(e.target.value)} placeholder="Message..." className="flex-1 bg-transparent text-white px-3 py-2 focus:outline-none" />
+                            <button type="submit" disabled={!input.trim()} className="p-3 bg-blue-600 rounded-full text-white disabled:opacity-50"><Icon name="send" size={20} /></button>
+                        </form>
+                    </div>
+                </div>
+            );
+        }
+
+        // --- 3. SETTINGS ---
+        function SettingsScreen({ user, channel, back, onLogout }) {
+            const copyCode = () => { navigator.clipboard.writeText(channel); alert("Copied Code!"); };
+            const copyLink = () => {
+                const url = `${window.location.origin}${window.location.pathname}?code=${channel}`;
+                navigator.clipboard.writeText(url);
+                alert("Copied Invite Link!");
+            };
+
+            return (
+                <div className="flex flex-col h-full bg-[#0f1117] p-6 space-y-6 pt-20 safe-top safe-bottom">
+                    <div className="flex items-center gap-4 border-b border-gray-800 pb-4 mt-2">
+                        <button onClick={back} className="text-white"><Icon name="arrow-left" /></button>
+                        <h2 className="text-xl font-bold text-white">Settings</h2>
+                    </div>
+
+                    <div className="bg-[#1c2128] p-5 rounded-2xl border border-gray-700 space-y-4">
+                        <div className="flex justify-between items-center">
+                            <span className="text-gray-400">Share Code</span>
+                            <span className="font-mono font-bold text-blue-400 text-xl">{channel}</span>
+                        </div>
+                        <button onClick={copyCode} className="w-full py-3 bg-blue-600 rounded-xl font-bold flex justify-center gap-2 text-sm text-white"><Icon name="copy" size={18} /> Copy Code</button>
+                        <button onClick={copyLink} className="w-full py-3 bg-gray-700 hover:bg-gray-600 rounded-xl font-bold flex justify-center gap-2 text-sm text-white"><Icon name="link" size={18} /> Copy Invite Link</button>
+                    </div>
+
+                    <button onClick={onLogout} className="w-full py-4 bg-red-900/20 text-red-400 border border-red-900/50 rounded-xl font-bold mt-auto flex justify-center gap-2">
+                        <Icon name="log-out" size={18} /> Leave Channel
+                    </button>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+
+</body></html>
+
